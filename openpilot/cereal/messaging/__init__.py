@@ -170,11 +170,17 @@ class FrequencyTracker:
     if self.avg_dt.count == 0:
       return False
 
-    avg_freq = 1.0 / self.avg_dt.get_average()
+    avg_dt = self.avg_dt.get_average()
+    if not avg_dt > 0.:
+      return False
+    avg_freq = 1.0 / avg_dt
     if self.min_freq <= avg_freq <= self.max_freq:
       return True
 
-    avg_freq_recent = 1.0 / self.recent_avg_dt.get_average()
+    recent_dt = self.recent_avg_dt.get_average()
+    if not recent_dt > 0.:
+      return False
+    avg_freq_recent = 1.0 / recent_dt
     return self.min_freq <= avg_freq_recent <= self.max_freq
 
 
@@ -236,6 +242,10 @@ class SubMaster:
     return SERVICE_LIST[s].frequency > 0.99 and (s not in self.ignore_average_freq) and (s not in self.ignore_alive)
 
   def update(self, timeout: int = 100) -> None:
+    if timeout == 0:
+      # Native poll(0) still yields via nanosleep when no message is ready.
+      self.update_msgs(time.monotonic(), [recv_one_or_none(sock) for sock in self.sock.values()])
+      return
     msgs = []
     for sock in self.poller.poll(timeout):
       msgs.append(recv_one_or_none(sock))
