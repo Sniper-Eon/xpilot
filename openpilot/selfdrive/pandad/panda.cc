@@ -143,7 +143,7 @@ std::optional<health_t> Panda::get_state(unsigned int timeout) {
   memcpy(&health, raw.data(), std::min(sizeof(health), size_t(n)));
   long_owner_supported = owner_abi;
   long_owner_capable = owner_abi && health.safety_mode_pkt == uint8_t(cereal::CarParams::SafetyModel::TESLA) &&
-                       (health.safety_param_pkt & 2U) != 0;
+                       (health.safety_param_pkt & 1U) != 0;
   if (owner_abi) {
     long_owner = raw[49];
     long_pending = raw[50];

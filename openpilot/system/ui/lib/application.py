@@ -654,35 +654,28 @@ class GuiApplication(GuiApplicationExt):
           yield False, 0.0, 0.0
           continue
 
-        if self._render_texture:
-          rl.begin_texture_mode(self._render_texture)
-          rl.clear_background(rl.BLACK)
-        else:
-          rl.begin_drawing()
-          rl.clear_background(rl.BLACK)
-
-        if self._scale != 1.0:
-          rl.rl_push_matrix()
-          rl.rl_scalef(self._scale, self._scale, 1.0)
-
         # Allow a Widget to still run a function regardless of the stack depth
         for tick in self._nav_stack_ticks:
           tick()
 
-        # Only render top widgets
-        for widget in self._nav_stack[-self._nav_stack_widgets_to_render:]:
-          widget.render(rl.Rectangle(0, 0, self.width, self.height))
-
-        frame_time = rl.get_frame_time()
-        cpu_time = time.monotonic() - frame_start
-        yield True, frame_time, cpu_time
-
-        if self._scale != 1.0:
-          rl.rl_pop_matrix()
-
         if self._render_texture:
-          rl.end_texture_mode()
           dst_rect = self._host.viewport() if self._host else rl.Rectangle(0, 0, float(self._scaled_width), float(self._scaled_height))
+          if dst_rect is not None or RECORD or self._frame == 0:
+            rl.begin_texture_mode(self._render_texture)
+            rl.clear_background(rl.BLACK)
+            if self._scale != 1.0:
+              rl.rl_push_matrix()
+              rl.rl_scalef(self._scale, self._scale, 1.0)
+            for widget in self._nav_stack[-self._nav_stack_widgets_to_render:]:
+              widget.render(rl.Rectangle(0, 0, self.width, self.height))
+            if self._scale != 1.0:
+              rl.rl_pop_matrix()
+            rl.end_texture_mode()
+
+          frame_time = rl.get_frame_time()
+          cpu_time = time.monotonic() - frame_start
+          yield True, frame_time, cpu_time
+
           rl.begin_drawing()
           rl.clear_background(rl.BLACK)
           src_rect = rl.Rectangle(0, 0, float(self._scaled_width), -float(self._scaled_height))
@@ -696,6 +689,19 @@ class GuiApplication(GuiApplicationExt):
               rl.draw_texture_pro(texture, src_rect, dst_rect, rl.Vector2(0, 0), 0.0, rl.WHITE)
           if self._host:
             self._host.render()
+        else:
+          rl.begin_drawing()
+          rl.clear_background(rl.BLACK)
+          if self._scale != 1.0:
+            rl.rl_push_matrix()
+            rl.rl_scalef(self._scale, self._scale, 1.0)
+          for widget in self._nav_stack[-self._nav_stack_widgets_to_render:]:
+            widget.render(rl.Rectangle(0, 0, self.width, self.height))
+          frame_time = rl.get_frame_time()
+          cpu_time = time.monotonic() - frame_start
+          yield True, frame_time, cpu_time
+          if self._scale != 1.0:
+            rl.rl_pop_matrix()
 
         if self._show_fps:
           rl.draw_fps(10, 10)
