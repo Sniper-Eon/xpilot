@@ -38,6 +38,14 @@ def source_contracts() -> None:
   assert "started=started_ts is not None" in hardware, "S2 onroad state is not passed"
   assert "ignition=bool(onroad_conditions[\"ignition\"])" in hardware, "S2 ignition is not passed"
   tree = ast.parse(hardware)
+  sleep = next(n for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func) == "tesla_sleep.update")
+  enabled = next(k.value for k in sleep.keywords if k.arg == "enabled")
+  for opt_in in (False, True):
+    for disabled in (False, True):
+      flags = {"TeslaSleepShutdown": opt_in, "DisablePowerDown": disabled}
+      from types import SimpleNamespace
+      assert eval(compile(ast.Expression(enabled), str(HARDWARED), "eval"),
+                  {"params": SimpleNamespace(get_bool=flags.__getitem__)}) == (opt_in and not disabled)
   gated = False
   for node in ast.walk(tree):
     if not isinstance(node, ast.If):

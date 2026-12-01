@@ -462,7 +462,7 @@ def hardware_thread(end_event, hw_queue) -> None:
     # Check if we need to shut down. Tesla sleep is opt-in and uses this same write.
     panda_alive = bool(sm.alive["pandaStates"]) and len(pandaStates) > 0
     sleep_reason = tesla_sleep.update(
-      enabled=params.get_bool("TeslaSleepShutdown"),
+      enabled=params.get_bool("TeslaSleepShutdown") and not params.get_bool("DisablePowerDown"),
       ignition=bool(onroad_conditions["ignition"]),
       started=started_ts is not None,
       in_car=in_car,
