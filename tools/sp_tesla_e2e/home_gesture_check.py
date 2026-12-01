@@ -50,6 +50,11 @@ class ReturnToTilesTest(unittest.TestCase):
     self.assertFalse(host._bar_shortcut(bar, 120, 120, 'tap'))
     state.started = True
     host._edit = True
+    host._bar_drag = False
+    bar['park'] = (0, 400, 100, 200)
+    host._on_gesture((10, 500), 'drag', 60, 500, {})
+    self.assertTrue(host._bar_drag)
+    self.assertIsNone(host._edge_swipe)
     self.assertFalse(host._bar_shortcut(bar, 120, 120, 'tap'))
 
 

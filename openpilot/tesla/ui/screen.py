@@ -683,7 +683,7 @@ class BigScreenHost:
     if event is None or start is None:
       return
     sx, sy = start[:2]
-    if ui_state.started and not self._stack and self._mode in ("onroad", "native"):
+    if ui_state.started and not self._edit and not self._stack and self._mode in ("onroad", "native"):
       if self._edge_swipe is None and event == "drag":
         self._edge_swipe = self._edge_swipe_start(sx, sy, x, y)
       if self._edge_swipe is not None:
