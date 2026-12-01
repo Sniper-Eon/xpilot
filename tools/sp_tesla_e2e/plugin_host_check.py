@@ -188,13 +188,16 @@ def main() -> int:
   faults = []
   plugins.record_fault = lambda name, where, exc: faults.append((name, where))
 
-  plugins.PLUGINS = (make("good"), make("bad_obs", "observe_can"), make("bad_init", "__init__"), make("off", enable="OffKey"))
+  plugins.PLUGINS = (make("good"), make("bad_obs", "observe_can"), make("bad_init", "__init__"), make("off", enable="OffKey"),
+                     type("ui_only", (Plugin,), {"NAME": "ui_only", "TITLE": "ui_only", "ENABLE_PARAM": None, "CLAIMS": ()}))
   host = plugins.CarPlugins(CP, FakeParams())
   names = [p.NAME for p in host.plugins]
   if "bad_init" in names:
     errors.append("P3 plugin with failing __init__ kept")
-  if "good" not in names:
+  if "good" not in names or "ui_only" not in names:
     errors.append("P3 good plugin dropped")
+  if any(any(p.NAME == "ui_only" for p in bucket) for bucket in host._hooks.values()):
+    errors.append("CarPlugins bucketed unoverridden hooks for ui_only")
   if "off" in names:
     errors.append("P5 disabled plugin built in card")
   try:
@@ -237,6 +240,23 @@ def main() -> int:
     errors.append(f"P6 plan published {len(pm.sent)}/3 times")
   if bad.calls > 1:
     errors.append(f"P7 faulted filter called {bad.calls} times")
+  post_calls = 0
+  class PostSendFail:
+    plugin_name = "post_fail"
+    def publisher(self, inner, sm):
+      def _send(service, msg):
+        nonlocal post_calls
+        post_calls += 1
+        inner.send(service, msg + ["post"])
+        raise RuntimeError("after send")
+      return types.SimpleNamespace(send=_send)
+  pm_post = PM()
+  post_filters = [PostSendFail()]
+  sink_post = plugins.plan_sink(post_filters, pm_post, None)
+  sink_post.send("longitudinalPlan", [])
+  sink_post.send("longitudinalPlan", [])
+  if len(pm_post.sent) != 2 or post_calls != 1 or post_filters:
+    errors.append(f"P6/P7 post-send exception double-sent or kept filter: sent={pm_post.sent}, calls={post_calls}")
 
   class Other:
     brand = "toyota"
@@ -305,17 +325,10 @@ def main() -> int:
 def long_owner_checks(plugins):
   from openpilot.tesla import long_owner
   role, faults, trace = "role:long.owner", [], []
+  assert not hasattr(long_owner, "messaging"), "P51 controlsd must not subscribe to raw can"
   params = FakeParams()
   ctx = types.SimpleNamespace(available=True, owner="stock", enabled=True, sp_accel=.24)
   cs = types.SimpleNamespace()
-  batch = []
-  def drain(sock):
-    out = list(batch)
-    batch.clear()
-    return out
-  def can(address, data, bus, ms):
-    batch.append(types.SimpleNamespace(logMonoTime=ms * 1_000_000,
-      can=[types.SimpleNamespace(address=address, dat=data, src=bus)]))
   class Params(FakeParams):
     def put(self, key, value, block=False):
       self.values[key] = value
@@ -331,8 +344,7 @@ def long_owner_checks(plugins):
       return value
     return type(name, (Plugin,), {'NAME': name, 'CLAIMS': claims, 'PRIORITY': priority,
       'long_owner': classmethod(lambda cls, *args: types.SimpleNamespace(desired=lambda c, s: desired(None, c, s)))})
-  messaging = types.SimpleNamespace(sub_sock=lambda *a, **kw: object(), drain_sock=drain)
-  with patch.object(long_owner, 'messaging', messaging), patch.object(plugins, 'record_fault', side_effect=fault), \
+  with patch.object(plugins, 'record_fault', side_effect=fault), \
        patch.object(long_owner.time, 'monotonic_ns', return_value=100_000_000):
     for value in ('stock', 'sp', None, 1, True, [], 'SP', RuntimeError('desired')):
       params = Params()
@@ -375,27 +387,36 @@ def long_owner_checks(plugins):
         assert any(e.pressed and e.type == structs.CarState.ButtonEvent.Type.lkas for e in state.buttonEvents) == (value == 3), 'P50b MADS exact count'
 
       logs = []
+      oem = types.SimpleNamespace(monoTime=1_000_000_000, accState=4, accelMin=.24, accelMax=.4, counter=7)
+      class _SM(dict):
+        def __init__(self, **kw):
+          super().__init__(kw)
+          self.valid = {'carStateSP': True}
+      sm = _SM(carStateSP=types.SimpleNamespace(teslaLongControl=oem))
+      ctx.sm = sm
       with patch.object(long_owner.cloudlog, 'event', side_effect=lambda name, **kw: logs.append((name, kw))), \
            patch.object(long_owner.time, 'monotonic_ns', return_value=1_000_000_000):
-        raw = (4 << 12) | (381 << 35) | (385 << 44) | (7 << 53)
-        for owner, available, bus, data in (('stock', True, 2, raw.to_bytes(8, 'little')),
-            ('sp', False, 2, raw.to_bytes(8, 'little')), ('sp', True, 0, raw.to_bytes(8, 'little')),
-            ('sp', True, 2, b'bad')):
-          ctx.owner, ctx.available = owner, available
-          can(0x2B9, data, bus, 1000)
+        for owner, available, valid, mono in (('stock', True, True, 1_000_000_000),
+            ('sp', False, True, 1_000_000_000), ('sp', True, False, 1_000_000_000),
+            ('sp', True, True, 0)):
+          ctx.owner, ctx.available, sm.valid['carStateSP'], oem.monoTime = owner, available, valid, mono
           policy(ctx, cs)
         assert not logs, ('P51 gates', logs)
+        sm.valid['carStateSP'] = True
         for ms in range(1000, 2000, 10):
-          ctx.owner, ctx.available = 'sp', True
-          can(0x2B9, raw.to_bytes(8, 'little'), 2, ms)
+          ctx.owner, ctx.available, oem.monoTime = 'sp', True, ms * 1_000_000
           with patch.object(long_owner.time, 'monotonic_ns', return_value=ms * 1_000_000):
             policy(ctx, cs)
         assert len(logs) == 25, ('P51 cadence', len(logs))
         name, row = logs[0]
         assert name == 'xpilot.long_owner_shadow' and row['accState'] == 4 and row['counter'] == 7, 'P51 fields'
         assert abs(row['accelMin'] - .24) < 1e-8 and abs(row['accelMax'] - .4) < 1e-8 and row['spAccel'] == .24, 'P51 accel'
-        can(0x2B9, raw.to_bytes(8, 'little'), 2, 0)
-        policy(ctx, cs)
+        oem.monoTime = logs[-1][1]['canMonoTime']
+        with patch.object(long_owner.time, 'monotonic_ns', return_value=2_010_000_000):
+          policy(ctx, cs)
+        oem.monoTime = 1_000_000
+        with patch.object(long_owner.time, 'monotonic_ns', return_value=2_010_000_000):
+          policy(ctx, cs)
         assert len(logs) == 25, 'P51 stale'
       (ARTIFACTS / 'long-owner.json').write_text(json.dumps({'shadow': logs}, indent=2))
     assert plugins.long_owner_policy(params, types.SimpleNamespace(brand='toyota'), None) is None, 'P49 non Tesla'
@@ -535,7 +556,9 @@ def capability_checks(plugins, real) -> list[str]:
     code = installed / "plugin.py"
     code.write_text("from openpilot.tesla.plugin import Plugin\nclass P(Plugin):\n  pass\n")
     def digest():
-      return next(c.SHA256 for c in plugins._discover()[0] if c.NAME == installed.name)
+      cls = next(c for c in plugins._discover()[0] if c.NAME == installed.name)
+      assert cls.__dict__["SHA256"]._hex is None, "P44 SHA256 computed eagerly at import"
+      return cls.SHA256
     first = digest()
     cache = installed / "__pycache__"
     cache.mkdir(exist_ok=True)

@@ -53,6 +53,23 @@ def _import_installed(m, module: str):
   return importlib.import_module(f"{pkg}.{module}")
 
 
+class _LazySha256:
+  """Compute a plugin directory's content SHA256 once on first access instead of every process import."""
+
+  def __init__(self, root):
+    self._root, self._hex = root, None
+
+  def __get__(self, instance, owner=None) -> str:
+    if self._hex is None:
+      digest = hashlib.sha256()
+      for path in sorted(self._root.rglob("*")):
+        if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc":
+          data = path.read_bytes()
+          digest.update(path.relative_to(self._root).as_posix().encode() + b"\0" + len(data).to_bytes(8, "big") + data)
+      self._hex = digest.hexdigest()
+    return self._hex
+
+
 def _discover() -> tuple[tuple, dict[str, str], dict[str, dict]]:
   builtin, errors = mf.load_all()
   installed, installed_errors = mf.load_all(mf.INSTALL_DIR)
@@ -77,11 +94,6 @@ def _discover() -> tuple[tuple, dict[str, str], dict[str, dict]]:
     module, name = m.entry.split(":")
     try:
       root = (mf.INSTALL_DIR if m.id in installed_ids and m not in builtin else mf.PLUGINS_DIR) / m.id
-      digest = hashlib.sha256()
-      for path in sorted(root.rglob("*")):
-        if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc":
-          data = path.read_bytes()
-          digest.update(path.relative_to(root).as_posix().encode() + b"\0" + len(data).to_bytes(8, "big") + data)
       mod = _import_installed(m, module) if m.id in installed_ids and m not in builtin else \
             importlib.import_module(f"{__name__}.{m.id}.{module}")
       cls = getattr(mod, name)
@@ -95,7 +107,7 @@ def _discover() -> tuple[tuple, dict[str, str], dict[str, dict]]:
       continue
     cls.NAME, cls.TITLE, cls.DESCRIPTION, cls.CATEGORY = m.id, m.name, m.description, m.category
     cls.PRIORITY, cls.ENABLE_PARAM, cls.CLAIMS, cls.SETTINGS, cls.MANIFEST = m.priority, m.enable_param, m.claims, m.settings, m
-    cls.SHA256 = digest.hexdigest()
+    cls.SHA256 = _LazySha256(root)
     classes.append(cls)
   return tuple(classes), errors, specs
 
@@ -124,9 +136,21 @@ def active(params) -> list:
   return [cls for cls in PLUGINS if cls.NAME in names]
 
 
+_resolve_cache: tuple | None = None
+
+
 def resolve(params) -> tuple[set[str], dict[str, str]]:
   """(active names, {losing name: winning name}) for the current enable switches."""
-  return mf.resolve([(c.NAME, c.PRIORITY, c.CLAIMS) for c in PLUGINS], {c.NAME for c in PLUGINS if is_enabled(c, params)})
+  global _resolve_cache
+  wrapped = view(params)
+  items = tuple((c.NAME, c.PRIORITY, tuple(c.CLAIMS)) for c in PLUGINS)
+  enabled = frozenset(c.NAME for c in PLUGINS if c.ENABLE_PARAM is None or wrapped.get_bool(c.ENABLE_PARAM))
+  if _resolve_cache is not None and _resolve_cache[0] == items and _resolve_cache[1] == enabled:
+    names, conflicts = _resolve_cache[2]
+    return set(names), dict(conflicts)
+  names, conflicts = mf.resolve(list(items), set(enabled))
+  _resolve_cache = (items, enabled, (frozenset(names), dict(conflicts)))
+  return names, conflicts
 
 
 def log_snapshot(params) -> None:
@@ -154,10 +178,13 @@ def record_fault(name: str, where: str, exc: Exception) -> None:
 
 
 class CarPlugins:
-  """card host: forwards each hook to every live plugin, in PLUGINS order."""
+  """card host: forwards each hook to every live plugin that overrides it, in PLUGINS order."""
+  _HOOKS = ("setup", "observe_can", "publish_state", "control_sends", "service_params")
 
   def __init__(self, CP, params):
     self.plugins = []
+    self._hooks = {h: [] for h in self._HOOKS}
+    self._can_tx = {}
     self.params = params
     self._gate = None
     if CP.brand != "tesla":
@@ -167,17 +194,34 @@ class CarPlugins:
     params = view(params)
     for cls in active(params):
       try:
-        self.plugins.append(cls(CP, params))
+        p = cls(CP, params)
       except Exception as e:
         record_fault(cls.NAME, "card.__init__", e)
+        continue
+      self.plugins.append(p)
+      self._can_tx[id(p)] = mf.can_tx(p.CLAIMS)
+      for h in self._HOOKS:
+        if h in getattr(p, "__dict__", ()) or getattr(type(p), h, None) is not getattr(Plugin, h):
+          self._hooks[h].append(p)
+
+  def _drop(self, p) -> None:
+    if p in self.plugins:
+      self.plugins.remove(p)
+    for bucket in self._hooks.values():
+      if p in bucket:
+        bucket.remove(p)
+    self._can_tx.pop(id(p), None)
 
   def _each(self, hook: str, *args) -> list:
+    bucket = self._hooks[hook]
+    if not bucket:
+      return []
     out = []
-    for p in list(self.plugins):
+    for p in list(bucket):
       try:
         out.append(getattr(p, hook)(*args))
       except Exception as e:
-        self.plugins.remove(p)
+        self._drop(p)
         record_fault(p.NAME, f"card.{hook}", e)
     return out
 
@@ -192,7 +236,7 @@ class CarPlugins:
         own = p.MANIFEST.rules
         panda_rules.encode_rules(rules + own)
       except ValueError as e:
-        self.plugins.remove(p)
+        self._drop(p)
         record_fault(p.NAME, "card.rules", e)
         continue
       rules += own
@@ -200,31 +244,38 @@ class CarPlugins:
 
   def _sends(self, hook: str, *args) -> list:
     """Like _each, but every CanData must match one of the plugin's can.tx claims, else the plugin is dropped."""
+    bucket = self._hooks[hook]
+    if not bucket:
+      return []
     out = []
-    for p in list(self.plugins):
+    for p in list(bucket):
       try:
         sends = list(getattr(p, hook)(*args))
-        allowed = mf.can_tx(p.CLAIMS)
-        if bad := [s for s in sends if (s[0], s[2]) not in allowed]:
-          raise PermissionError(f"unclaimed CAN send 0x{bad[0][0]:X} bus {bad[0][2]}")
+        if sends:
+          allowed = self._can_tx[id(p)]
+          if bad := [s for s in sends if (s[0], s[2]) not in allowed]:
+            raise PermissionError(f"unclaimed CAN send 0x{bad[0][0]:X} bus {bad[0][2]}")
       except Exception as e:
-        self.plugins.remove(p)
+        self._drop(p)
         record_fault(p.NAME, f"card.{hook}", e)
         continue
-      out += sends
+      if sends:
+        out.extend(sends)
     return out
 
   def observe_can(self, can_list) -> list:
-    return self._sends("observe_can", can_list, time.monotonic_ns())
+    return self._sends("observe_can", can_list, time.monotonic_ns()) if self._hooks["observe_can"] else []
 
   def publish_state(self, CS_SP) -> None:
-    self._each("publish_state", CS_SP)
+    if self._hooks["publish_state"]:
+      self._each("publish_state", CS_SP)
 
   def control_sends(self, CS, CC, now_ns: int) -> list:
-    return self._sends("control_sends", CS, CC, now_ns)
+    return self._sends("control_sends", CS, CC, now_ns) if self._hooks["control_sends"] else []
 
   def service_params(self, params) -> None:
-    self._each("service_params", view(params))
+    if self._hooks["service_params"]:
+      self._each("service_params", view(params))
 
   def core_alive(self) -> bool:
     """False while a replaced engagement or fallback has no live selfdriveState: card then sends nothing."""
@@ -347,23 +398,39 @@ class PluginMsgs:
 
   def __init__(self, sock=None):
     from openpilot.cereal import messaging
-    self.messaging, self.last = messaging, {}
+    self.messaging, self.last, self._sources = messaging, {}, {}
     self.sock = sock or messaging.sub_sock("pluginMsg", conflate=False)
 
-  def fresh(self, kind: str, now_ns: int | None = None) -> dict:
+  def _drain(self) -> None:
     for e in self.messaging.drain_sock(self.sock):
       m = e.pluginMsg
       key = (m.source, m.kind)
       if key not in self.last or e.logMonoTime >= self.last[key][0]:
         self.last[key] = (e.logMonoTime, m.validForMs, m.payload)
+        self._sources.setdefault(m.kind, set()).add(m.source)
+
+  def fresh(self, kind: str, now_ns: int | None = None) -> dict:
+    self._drain()
+    sources = self._sources.get(kind)
+    if not sources:
+      return {}
     now_ns = time.monotonic_ns() if now_ns is None else now_ns
-    return {src: json.loads(p) for (src, k), (t, valid_ms, p) in self.last.items()
-            if k == kind and (valid_ms == 0 or 0 <= now_ns - t <= valid_ms * 1_000_000)}
+    out = {}
+    for src in sources:
+      t, valid_ms, p = self.last[(src, kind)]
+      if valid_ms == 0 or 0 <= now_ns - t <= valid_ms * 1_000_000:
+        out[src] = json.loads(p)
+    return out
 
-
-  def latest(self, kind: str, source: str):
+  def latest(self, kind: str, source: str, now_ns: int | None = None):
     """Latest unexpired payload for this source, or None."""
-    return self.fresh(kind).get(source)
+    self._drain()
+    entry = self.last.get((source, kind))
+    if entry is None:
+      return None
+    t, valid_ms, p = entry
+    now_ns = time.monotonic_ns() if now_ns is None else now_ns
+    return json.loads(p) if (valid_ms == 0 or 0 <= now_ns - t <= valid_ms * 1_000_000) else None
 
 
 def _collect(params, hook: str, claim: str, where: str, *args, skip=()) -> list:
@@ -499,32 +566,48 @@ def apply_lat_corrections(corrections: list, sm, v_ego: float, curvature: float,
   return min(max(out, curvature - cap), curvature + cap)
 
 
-class _GuardedSink:
-  """Runs one plan filter; if it raises, drops it and still publishes the message (filters only tighten).
-  ponytail: the message may carry the filter's partial (tighter) edits for that one cycle, and is sent twice
-  if the filter raised after its own send; track sends in the inner sink if that ever matters."""
+class _SinkProxy:
+  def __init__(self, inner):
+    self._inner, self.sent = inner, False
 
-  def __init__(self, inner, sink, f, filters):
+  def __getattr__(self, name):
+    return getattr(self._inner, name)
+
+  def send(self, service, msg) -> None:
+    self.sent = True
+    self._inner.send(service, msg)
+
+
+class _GuardedSink:
+  """Runs one plan filter; if it raises, drops it and publishes the message once if not already forwarded."""
+
+  def __init__(self, inner: _SinkProxy, sink, f, filters):
     self._inner, self._sink, self._f, self._filters = inner, sink, f, filters
 
   def __getattr__(self, name):
     return getattr(self._inner, name)
 
   def send(self, service, msg) -> None:
+    if self._f not in self._filters:
+      self._inner.send(service, msg)
+      return
+    self._inner.sent = False
     try:
       self._sink.send(service, msg)
     except Exception as e:
       if self._f in self._filters:
         self._filters.remove(self._f)
         record_fault(getattr(self._f, "plugin_name", "?"), f"plannerd.{service}", e)
-      self._inner.send(service, msg)
+      if not self._inner.sent:
+        self._inner.send(service, msg)
 
 
 def plan_sink(filters, pm, sm):
   sink = pm
   for f in list(filters):
     try:
-      sink = _GuardedSink(sink, f.publisher(sink, sm), f, filters)
+      proxy = _SinkProxy(sink)
+      sink = _GuardedSink(proxy, f.publisher(proxy, sm), f, filters)
     except Exception as e:
       filters.remove(f)
       record_fault(getattr(f, "plugin_name", "?"), "plannerd.publisher", e)

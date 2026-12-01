@@ -5,10 +5,13 @@ Supported types for downloaded plugins: STORE_TYPES (flags are ignored: values p
 import json
 import os
 import tempfile
+import time
 
 from openpilot.tesla import manifest as mf
 
 STORE_TYPES = {"BOOL", "INT", "FLOAT", "STRING", "JSON"}
+_SETTLE_NS = 20_000_000
+_CACHE: dict[tuple[str, str], tuple[int, int, int, int, bool, object]] = {}
 
 
 def installed_specs() -> dict[str, dict]:
@@ -59,16 +62,37 @@ class ParamsView:
     if key not in self._specs:
       return self._p.get(key, **self._kw(block, return_default=return_default))
     spec = self._specs[key]
+    kind = spec["type"]
+    path = self._path(key)
+    cache_key = (str(path), kind)
     try:
-      raw = self._path(key).read_text()
+      st = path.stat()
     except FileNotFoundError:
+      _CACHE.pop(cache_key, None)
       if not return_default or "default" not in spec:
         return None
-      raw = str(spec["default"])
+      try:
+        return _decode(kind, str(spec["default"]))
+      except ValueError:
+        return None
+    sig = (st.st_ino, st.st_mtime_ns, st.st_size)
+    if kind != "JSON" and (cached := _CACHE.get(cache_key)) is not None and cached[:3] == sig and cached[4]:
+      return cached[5]
     try:
-      return _decode(spec["type"], raw)
+      raw = path.read_text()
+      val = _decode(kind, raw)
+    except FileNotFoundError:
+      _CACHE.pop(cache_key, None)
+      return None
     except ValueError:
       return None
+    if kind != "JSON":
+      now = time.monotonic_ns()
+      if cached is not None and cached[:3] == sig and cached[5] == val:
+        _CACHE[cache_key] = (*sig, cached[3], now - cached[3] >= _SETTLE_NS, val)
+      else:
+        _CACHE[cache_key] = (*sig, now, False, val)
+    return val
 
   def get_bool(self, key, block=False):
     if key not in self._specs:
@@ -79,11 +103,13 @@ class ParamsView:
     if key not in self._specs:
       return self._p.put(key, value, **self._kw(block))
     path = self._path(key)
+    kind = self._specs[key]["type"]
+    _CACHE.pop((str(path), kind), None)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{key}.")
     try:
       with os.fdopen(fd, "w") as f:
-        f.write(_encode(self._specs[key]["type"], value))
+        f.write(_encode(kind, value))
         f.flush()
         os.fsync(f.fileno())
       os.replace(tmp, path)
@@ -99,4 +125,6 @@ class ParamsView:
   def remove(self, key):
     if key not in self._specs:
       return self._p.remove(key)
-    self._path(key).unlink(missing_ok=True)
+    path = self._path(key)
+    _CACHE.pop((str(path), self._specs[key]["type"]), None)
+    path.unlink(missing_ok=True)

@@ -35,6 +35,8 @@ INDEX_URL = "https://raw.githubusercontent.com/onemiless/xpilot-plugins/main/ind
 # First boot: index defaults installed once; a removed default stays removed.
 DEFAULTS_DONE = ".defaults_done"
 MAX_ARCHIVE = 20 * 1024 * 1024
+MAX_FILES = 500
+MAX_UNPACKED = 64 * 1024 * 1024
 TIMEOUT_S = 15
 
 
@@ -94,7 +96,8 @@ def installed_versions() -> dict[str, str]:
 
 
 def _extract(data: bytes, pid: str, dest: Path) -> None:
-  """Regular files and directories under <pid>/ only; anything else (links, devices, ../, absolute) is refused."""
+  """Regular files and directories under <pid>/ only; anything else (links, devices, ../, absolute, bombs) is refused."""
+  files = total = 0
   with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
     for member in tar.getmembers():
       path = PurePosixPath(member.name)
@@ -106,9 +109,16 @@ def _extract(data: bytes, pid: str, dest: Path) -> None:
       if member.isdir():
         target.mkdir(parents=True, exist_ok=True)
         continue
-      target.parent.mkdir(parents=True, exist_ok=True)
+      files += 1
+      if files > MAX_FILES or member.size < 0 or total + member.size > MAX_UNPACKED:
+        raise ValueError(f"archive exceeds {MAX_FILES} files or {MAX_UNPACKED} unpacked bytes")
       src = tar.extractfile(member)
-      target.write_bytes(src.read() if src else b"")
+      chunk = src.read(MAX_UNPACKED - total + 1) if src else b""
+      total += len(chunk)
+      if total > MAX_UNPACKED:
+        raise ValueError(f"archive exceeds {MAX_UNPACKED} unpacked bytes")
+      target.parent.mkdir(parents=True, exist_ok=True)
+      target.write_bytes(chunk)
 
 
 def _validate(staged: Path, entry: IndexEntry) -> None:

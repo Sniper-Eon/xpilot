@@ -239,6 +239,13 @@ def main() -> int:
     errors.append("S3 broken update installed")
   if json.loads((TMP / "installed" / "ext_ok" / "plugin.json").read_text())["version"] != "1.0.0":
     errors.append("S3 broken update damaged the installed version")
+  publish("ext_ok", archive("ext_ok", good_files("ext_ok", version="2.1.0")), version="2.1.0")
+  quota_entry = store.IndexEntry(**{**entries[-1], "installable": True})
+  for attr, cap in (("MAX_FILES", 2), ("MAX_UNPACKED", 16)):
+    with patch.object(store, attr, cap):
+      err = store.install(quota_entry)
+    if not err or "exceeds" not in err or json.loads((TMP / "installed" / "ext_ok" / "plugin.json").read_text())["version"] != "1.0.0":
+      errors.append(f"S42 {attr}={cap} quota not enforced: err={err!r}")
 
   use_target = mf.INSTALL_DIR / "ext_ok"
   before_use = {p.name: p.read_bytes() for p in use_target.iterdir() if p.is_file()}

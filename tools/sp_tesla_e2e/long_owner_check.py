@@ -559,7 +559,7 @@ def integration_replay():
   health = log.PandaState.new_message(safetyModel='tesla', longOwnerAvailable=True, longOwner=0)
   cs = NS(aEgo=.1, gasPressed=False, brakePressed=False, standstill=False, stockAeb=False,
           accFaulted=False, cruiseState=NS(enabled=True))
-  oem = NS(monoTime=1, accState=4, accelMin=.1, accelMax=.1)
+  oem = NS(monoTime=1, accState=4, accelMin=.1, accelMax=.1, counter=0)
   sm = SM(carState=cs, longitudinalPlan=NS(), pandaStates=[health], selfdriveState=NS(enabled=True), carStateSP=NS(teslaLongControl=oem),
           radarState=log.RadarState.new_message())
   rows = []
@@ -583,8 +583,7 @@ def integration_replay():
         return proposal[0]
       return NS(desired=desired)
   clock = [1.]
-  with patch.object(plugins, 'PLUGINS', (Policy,)), patch.object(plugins, 'record_fault'), patch.object(policy_module.messaging, 'sub_sock', return_value=None), \
-       patch.object(policy_module.messaging, 'drain_sock', return_value=[]), \
+  with patch.object(plugins, 'PLUGINS', (Policy,)), patch.object(plugins, 'record_fault'), \
        patch.object(policy_module.time, 'monotonic_ns', side_effect=lambda: int(clock[0]*1e9)):
     policy = plugins.long_owner_policy(Params(), CP, None)
     ctx = NS(CP=CP, sm=sm, LoC=NS(last_output_accel=.1), long_owner=LongOwner(CP), long_owner_policy=policy)

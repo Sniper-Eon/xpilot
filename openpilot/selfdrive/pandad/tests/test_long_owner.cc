@@ -6,7 +6,7 @@
 struct OwnerHandle : PandaCommsHandle {
   uint32_t version = 0;
   int health_size = 49, reply_size = 8, requests = 0;
-  uint8_t owner = 0, pending = 255;
+  uint8_t owner = 0, pending = 255, safety_param = 1;
   void cleanup() override {}
   int control_write(uint8_t, uint16_t, uint16_t, unsigned int) override { return 0; }
   int bulk_write(uint8_t, uint8_t *, int, unsigned int) override { return 0; }
@@ -15,7 +15,7 @@ struct OwnerHandle : PandaCommsHandle {
     memset(data, 0, len);
     if (req == 0xdd) { memcpy(data, &version, 4); return 8; }
     if (req == 0xd2) {
-      data[31] = 10; data[32] = 2;  // Tesla
+      data[31] = 10; data[32] = safety_param;  // Tesla + LONG_CONTROL (bit 0)
       data[49] = owner; data[50] = pending;
       return health_size;
     }
@@ -42,7 +42,11 @@ int main() {
     OwnerPanda current;
     current.transport->version = XPILOT_LONG_HEALTH_VERSION;
     current.transport->health_size = 54;
-    REQUIRE(current.get_state() && current.long_owner_supported);
+    REQUIRE(current.get_state() && current.long_owner_supported && current.long_owner_capable);
+    current.transport->safety_param = 2;  // FSD_14 without LONG_CONTROL must not enable G8
+    REQUIRE(current.get_state() && current.long_owner_supported && !current.long_owner_capable);
+    current.transport->safety_param = 1;
+    REQUIRE(current.get_state() && current.long_owner_capable);
     REQUIRE(current.long_owner == 0);
     REQUIRE(current.request_long_owner(1));
     REQUIRE(current.long_owner == 0);  // request reply is never the authority

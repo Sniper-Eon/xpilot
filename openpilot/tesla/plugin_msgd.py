@@ -152,7 +152,11 @@ def main():
   while True:
     broker.update()
     if select.select([broker.sock], [], [], .01)[0]:
-      broker.receive()
+      for _ in range(64):
+        try:
+          broker.receive()
+        except BlockingIOError:
+          break
 
 
 if __name__ == '__main__':
