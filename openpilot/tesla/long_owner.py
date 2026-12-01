@@ -17,7 +17,7 @@ class LongOwnerPolicy:
     """
     self.faulted = False
     sm = getattr(ctx, 'sm', None)
-    if ctx.available and ctx.owner == 'sp' and sm is not None and 'carStateSP' in sm and getattr(sm, 'valid', {}).get('carStateSP', True):
+    if ctx.available and ctx.owner == 'sp' and sm is not None and sm.valid.get('carStateSP', False):
       oem = sm['carStateSP'].teslaLongControl
       mono = int(oem.monoTime)
       now = time.monotonic_ns()

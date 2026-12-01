@@ -388,9 +388,12 @@ def long_owner_checks(plugins):
 
       logs = []
       oem = types.SimpleNamespace(monoTime=1_000_000_000, accState=4, accelMin=.24, accelMax=.4, counter=7)
-      class _SM(dict):
+      class _SM:
+        def __getitem__(self, key):
+          return self.data[key]
+
         def __init__(self, **kw):
-          super().__init__(kw)
+          self.data = kw
           self.valid = {'carStateSP': True}
       sm = _SM(carStateSP=types.SimpleNamespace(teslaLongControl=oem))
       ctx.sm = sm
