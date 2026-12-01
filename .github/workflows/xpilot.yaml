@@ -30,6 +30,8 @@ jobs:
     - name: Build msgq
       working-directory: msgq_repo
       run: scons -j4 msgq/ipc_pyx.so
+    - name: Frequency tracking regression
+      run: PYTHONPATH="$PWD/opendbc_repo:$PYTHONPATH" python3 -m unittest openpilot.cereal.messaging.tests.test_frequency_tracker
     - uses: actions/checkout@v4
       with:
         repository: onemiless/xpilot-plugins
@@ -54,6 +56,8 @@ jobs:
       run: python3 tools/sp_tesla_e2e/build_options_check.py
     - name: Nonblocking message update regression
       run: python3 tools/sp_tesla_e2e/nonblocking_update_check.py
+    - name: Map publisher ownership
+      run: python3 tools/sp_tesla_e2e/map_publishers_check.py
     - name: XPILOT.md section 11 host checks
       run: |
         set -e

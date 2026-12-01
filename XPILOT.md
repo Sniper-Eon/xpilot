@@ -33,10 +33,10 @@ C3/C3XL 保留各自锁定的 mr-one 引导链和写前白名单校验，禁止�
 
 1. **不改 SP 主体逻辑。** SP 文件里每个钩子点只加一行插件调用（循环、出错隔离等逻辑放在 `openpilot/tesla/` 里）。功能逻辑全部写在 `openpilot/tesla/plugins/<功能名>/`。
 2. **不改上游 Tesla 车端代码。** `opendbc_repo/opendbc/car/tesla/*`、`opendbc_repo/opendbc/sunnypilot/car/tesla/*`、`opendbc/dbc/tesla_model3_*.dbc`、`opendbc/safety/modes/tesla.h` 保持上游原样。需要车端数据，就在插件里用自己的 `CANParser` 读。
-3. **插件不能绕过车端和 panda 的检查。** 纵向：`long_target` 加速只能替换驾驶员设定车速（条件见第 4 节）；`plan_filter` 只能收紧；`role:long.planner` 可以整体替换纵向计划、包括跟车（用户 2026-10-22 决定），但加速度限制、FCW、踩刹车退出、原车 AEB 和 panda 限制不变。横向：`role:lateral.controller` 的输出不额外限制，靠车端转角速率限制和 panda 兜底。外接算力的数据只做建议。
+3. **插件不能绕过车端和 panda 的检查。** 纵向：`long_target` 加速只能替换驾驶员设定车速（条件见第 4 节）；`plan_filter` 只能收紧；`role:long.planner` 可以整体替换纵向计划、包括跟车（用户 2026-10-22 决定）；`role:long.accel_boost` 只能把模型（e2e）候选加速度抬高最多 `ACCEL_BOOST_CAP`（0.5 m/s²），规划器仍取 min(跟车 MPC, 巡航, e2e)，不会超过跟车或设定车速（车主 2026-11-04）；但加速度限制、FCW、踩刹车退出、原车 AEB 和 panda 限制不变。横向：`role:lateral.controller` 的输出不额外限制，靠车端转角速率限制和 panda 兜底。外接算力的数据只做建议。
 4. **每个额外 CAN 发送地址都必须声明 panda 运行时规则**（第 6 节），固件校验内容、频率、时效和接管门。Tesla 自有地址只由原模式校验；没有规则的其他地址一律阻断。
 5. **插件出错不能拖垮进程**：输入过期就当周期什么都不发。宿主兜底：插件在任何钩子里抛异常，就被记进 `XpilotPluginFaults`、本次进程内停用，其他插件和 SP 照常运行；plan filter 出错时计划照常发布。UI 磁贴和叠加层连续出错 3 次会停止绘制。
-6. **Params**：插件的 key 写在自己 `plugin.json` 的 `params` 里，然后运行 `python3 openpilot/tesla/plugins/gen_params.py` 生成 `common/plugin_params.inc` 并一起提交；不属于插件的 key 才写进 `params_keys.h`。每个插件有一个 BOOL 总开关 `enable_param`，默认关闭；例外：只做显示、`claims` 为空的 `ui`、`overlays` 类插件（如 `speed_card`）可以默认开启；可替换核心环节的内置默认插件（如 `sp_models`）`enable_param` 为 `null`、一直开启，被替换时按优先级让位。设置项写在 `plugin.json` 的 `settings` 里。
+6. **Params**：插件的 key 写在自己 `plugin.json` 的 `params` 里，然后运行 `python3 openpilot/tesla/plugins/gen_params.py` 生成 `common/plugin_params.inc` 并一起提交；不属于插件的 key 才写进 `params_keys.h`。每个插件有一个 BOOL 总开关 `enable_param`，默认关闭；例外：只做显示、`claims` 为空的 `ui`、`overlays` 类插件（如 `speed_card`）可以默认开启；`accel_boost`（`role:long.accel_boost`，SP 上游默认开启）按车主 2026-11-04 决定默认开启并首次启动自动安装；可替换核心环节的内置默认插件（如 `sp_models`）`enable_param` 为 `null`、一直开启，被替换时按优先级让位。设置项写在 `plugin.json` 的 `settings` 里。
 7. **cereal**：只追加字段，不改已有字段的序号和类型。新消息用 `custom.capnp` 里的 `customReserved*` 槽位。
 8. **验证**（沿用 `AGENTS.md`）：
    - 先列出失败模式，再写检查。
@@ -60,7 +60,7 @@ openpilot/tesla/
   plugins/__init__.py       自动发现插件（PLUGINS），以及 card/plannerd/manager 用的调用宿主（总开关、冲突、资源检查、出错隔离）
   plugins/<id>/plugin.json  插件清单；plugins/<id>/plugin.py 插件代码；plugins/<id>/ui.py 可选，放磁贴和叠加层
   plugins/gen_params.py     把各插件清单里的 params 生成到 common/plugin_params.inc
-  plugins/sp_models/        默认模型：SP 的模型管理器和 modeld（role:perception.model）
+  plugins/sp_models/        默认模型：SP 的模型管理器和 modeld（role:perception.model）；Blendful（SP #2073，参数 Blendful，默认关）在它的 modeld_v2 里；系统 `selfdrive/modeld/modeld.py`（`run_with_model_source`，lean_mici 等外部模型源）也按同一参数对 `pick()` 选中的输出加同一个修正（lean-mici abf5d1d05）
   plugins/sp_engagement/ sp_safety_fallback/   默认接管和安全兜底
   store.py                  插件商店：下载、校验、安装；首次启动自动安装索引标记的默认插件（8c）
   ui/screen.py ui/tile.py ui/tiles.py ui/slots/   大屏磁贴宿主、磁贴基类、布局模型（无 pyray）、内置磁贴（slots/settings.py 设置页磁贴）
@@ -128,7 +128,7 @@ card 每次启动用 `cloudlog.event("xpilot.drive_snapshot", ...)` 记录本行
 | 1 | `modes` 驾驶模式 | `role:engagement.state`、`role:stock.ap`、`role:safety.fallback` |
 | 2 | `models` 模型 | `role:perception.model` |
 | 3 | `lateral` 横向控制 | `role:lateral.controller`、`lat.correction`、`role:lane_change.policy` |
-| 4 | `longitudinal` 纵向控制 | `role:long.owner`、`role:long.planner`、`plan.filter`、`long.target` |
+| 4 | `longitudinal` 纵向控制 | `role:long.owner`、`role:long.planner`、`role:long.accel_boost`、`plan.filter`、`long.target` |
 | 5 | `car_actions` 车辆动作（CAN） | `can.tx:*` |
 | 6 | `alerts` 提醒 | 只有 `alert`（可再带 `lang:*`）时归此类；带其他资源时跳过此行继续往下匹配 |
 | 7 | `language` 语言 | `lang:*` |
@@ -171,6 +171,7 @@ card 每次启动用 `cloudlog.event("xpilot.drive_snapshot", ...)` 记录本行
 | `role:lateral.controller` | 替换横向控制器（`lat_controller`） | 是 |
 | `role:long.owner` | 用 `long_owner` 提议 STOCK/SP owner；必须 `requires.hooks=["long_owner"]`，不授予 CAN 或安全权限 | 是 |
 | `role:long.planner` | 替换纵向规划（`long_planner`），可以自带跟车逻辑 | 是 |
+| `role:long.accel_boost` | 替换规划器的 AccelBoost（`accel_boost`），只能抬高 e2e 候选 | 是 |
 | `role:perception.model` | 整体替换模型（下载、选择、缓存、推理）。宿主 `ROLE_PROCESSES` 保留 `models_manager`、`modeld`、`modeld_tinygrad`、`modeld_warmup` 四个名字，`fork_processes.py` 把原进程对象交给宿主；只有声明该 role 的插件会收到 `role_processes(role, procs)`，可返回全部、部分或不返回，且必须是传入字典里的原对象（按身份校验）。返回的进程只在该插件持有 role 且原 `should_run` 条件成立时运行；无人持有时四个都不运行。默认 `sp_models`（优先级 10000、一直开启）返回全部；替换插件也可保持空选择、用 `processes()` 自带进程，不能借此占用这四个保留名。hook 抛异常或返回外来对象时记录故障、拒绝本次选择，其他插件继续注册。必须按原语义发布 `modelV2`、`drivingModelData`、`cameraOdometry`、`modelDataV2SP`。替换插件优先级要小于 10000；切换只在停车时改开关、下次启动进程时生效 | 是 |
 | `role:engagement.state` | 用 `engagement(selfdrive)` 整体替换接管：普通状态机和 MADS。默认 `sp_engagement`（优先级 10000、一直开启） | 是 |
 | `role:safety.fallback` | 用 `safety_fallback(ctx)` 整体替换兜底策略（哪些事件触发退出、禁止接管、软退出）。默认 `sp_safety_fallback` | 是 |
@@ -222,6 +223,7 @@ Host E2E：`PYTHONPATH=tinygrad_repo python3 tools/sp_tesla_e2e/model_source_e2e
 | `lat_controller(CP, CP_SP, CI, params)`（类方法） | controlsd | 返回和 `LatControl` 接口一致的对象（`update(...) -> (steer, 转角, lac_log)`、`reset()`），替换 SP 的横向控制器。输出不和 SP 比较、不额外限制，只靠车端转角速率限制和 panda 兜底。SP 的控制器一直并行运行；插件出错或输出 NaN/inf 时，本次运行剩下的时间都改用 SP 的输出 |
 | `long_owner(CP, CP_SP, params)`（类方法） | controlsd | 可选独占 `role:long.owner`，返回带 `desired(ctx, CS) -> None / "stock" / "sp"` 的对象。只提议 owner，所有 host veto 和 Panda health 确认仍生效；构造/调用异常、非法返回值记录故障并停用本行程，不自动提升落败插件；None 保持 owner。collector/context/手动脉冲合同见 [host design](docs/design/xpilot-long-owner-host.md) |
 | `long_planner(CP, CP_SP, params)`（类方法） | plannerd，SP 算完之后 | 返回带 `update(sm, sp) -> plan 或 None` 的对象。`sp` 是 SP 的结果（`speeds`、`accels`、`jerks` 各 17 个点，`a_target`、`should_stop`）；返回同样字段的 plan 就替换 SP 的计划，**包括跟车**。`a_target` 限制在 ACCEL_MIN/MAX；长度不对、NaN/inf 或 None 时保留 SP 的计划；出错的规划器被停用。SP 的 MPC 仍然运行，FCW 仍由它决定 |
+| `accel_boost(CP, CP_SP, params)`（类方法） | plannerd，每个规划周期、取最小值之前 | 返回带 `update(sm, a_e2e, a_mpc, a_cruise) -> 加速度` 的对象，替换 openpilot 的 AccelBoost（踩油门超驰后的加速补偿）。结果只能抬高 e2e 候选，最多 `ACCEL_BOOST_CAP`（0.5 m/s²）；之后规划器照常取 min(跟车 MPC, 巡航, e2e) 并限制到 ACCEL_MAX。变低、NaN/inf 或抛异常时本行程改回 openpilot 的 AccelBoost（它一直并行更新）。`longitudinalPlan.accelBoost` 发布实际生效的量。检查：`phase3_check.py` B1–B6 |
 | `plan_filter(CP, params)`（类方法） | plannerd | 返回带 `publisher(pm, sm)` 的对象，用来收紧纵向计划；不需要就返回 None |
 | `engagement(selfdrive)`（类方法） | selfdrived，启动时一次 | 返回带 `state_machine`（SP `StateMachine` 接口）和 `mads`（MADS 接口，None 表示关闭 MADS 横向接管）的对象。插件可以保存、读取 `selfdrive`，只通过这两个输出改变接管，由宿主限幅；默认插件返回 `SelfdriveD.__init__` 已建好的 SP 实例，也走相同宿主路径。宿主底线（`openpilot/tesla/core_host.py`，用户 2026-10-23 决定）：底线里的 USER/IMMEDIATE 退出事件一定生效；接管必须有 SP 产生的驾驶员 ENABLE 事件（MADS：LKAS 按钮或屏幕手势，或普通 ENABLE）且没有底线 NO_ENTRY；`active` 必须和 `enabled`、状态一致；软退出最多 SOFT_DISABLE_TIME + 1 秒；`ET.PERMANENT` 一直显示（FCW、原车 AEB）；MADS 开启时按 LKAS 按钮一定退出；遵守 `Mads` 开关 |
 | `event_filter(ctx, CS, names, names_sp)`（可选类方法） | selfdrived，每周期 SP 事件生成之后、独占 fallback 之前 | 声明 `event.filter`，返回 `(drop, drop_sp)` 两个列表；只接收事件名副本，不改 CarState。宿主 allowlist 首项且唯一项是普通事件 `invalidLkasSetting`，`drop_sp` 必须为空。越权、非列表或异常均记录该插件故障，后续不再调用并显示 `xpilotPluginFault`；过滤器故障不锁定两轴，保留事件使策略更严格 |
@@ -300,6 +302,7 @@ class MyTile(Tile):
 | plannerd | `long_target(CP, params)` | `long.target` |
 | plannerd | `plan_filter(CP, params)` | `plan.filter` |
 | plannerd | `long_planner(CP, CP_SP, params)` | `role:long.planner` |
+| plannerd | `accel_boost(CP, CP_SP, params)` | `role:long.accel_boost` |
 | controlsd | `lat_correction(CP, params)` | `lat.correction` |
 | controlsd | `lat_controller(CP, CP_SP, CI, params)` | `role:lateral.controller` |
 | controlsd | `long_owner(CP, CP_SP, params)` | `role:long.owner`（可选） |
@@ -581,14 +584,17 @@ X-50 自动速度策略和 G3 横向均未实现；刷写和实车接合测试�
 - **配色**：`tiles.THEMES`（Cobalt、Teal、Emerald、Crimson、Violet、Graphite、Black），在 Toggles 页的"Tile color"里选，存在 `XpilotTileTheme`（STRING，和布局一样存成 `.params` 文件，不进 `params_keys.h`）。宿主启动时和每次回到磁贴屏时读取，停车时设置 `Tile.COLOR` 并让所有磁贴重画；编辑栏的选中按钮也用这个颜色。Black 为纯黑底 `(0,0,0)`、没有任何主题边框，文字保持白色，停车和行驶一致；旧保存值 `Outline` 读作 Black。编辑框、加号和选择控件的线仍用于编辑反馈；其他主题行驶时 `Tile.COLOR=(32,32,32)`，文字保持白/灰色；每次行驶/停车切换都会使磁贴缓存失效，恢复停车主题色。
 - **插件市场**（Plugins 磁贴，`pages/plugins.py`）：左边一列是 `manifest.CATEGORIES` 里有插件的分类（加载失败时最前面多一个 "Failed"），左下角是商店的 Refresh；右边是选中分类的列表：每个插件一行开关，标题下是 use（`both` 显示为 `onroad + offroad`）、版本、作者和简介，后面是商店里有、这次没加载的插件（Install）。点插件行（开关以外）打开插件页：开关、设置项、Source/Version/Author/Category/Use/Claims/Priority，商店下载的插件还有 Update/Remove。Source 说明能不能卸载：内置插件（代码在仓库里，随系统更新）只能关掉开关，不能卸载；商店插件可以 Remove。分类和行由 `offroad.market_sections` 生成（`offroad_pages_check.py` O12），分类未知的商店插件归到 tools。原来单独的 Store 子页已删除。
 - **Tesla 页**（`pages/tesla.py`）：Vehicle 组第一行是 "Car model"，打开子页选 Auto 或 sunnypilot 车型列表（`car_list.json`）里的某一款 Tesla。选车型写 `CarPlatformBundle`（`{**car_list[名字], "name": 名字}`，和 params_migration 一样），card 下次启动时把 `platform` 当作固定指纹；Auto 删除这个参数，恢复自动识别。只在停车时可用。列表由 `offroad.tesla_models` 生成（O13 检查平台都在 opendbc 里）。
-- **设置磁贴（内置）**：Status（原 Home）、Toggles、Models、Plugins、Tesla、Network、Device、Software、Developer，放在 `ui/slots/settings.py`（Models 是宿主设置磁贴 `ui/slots/models.py`，仅当 `sp_models` 生效时显示；它从核心插件移回宿主，使三个核心插件都能声明 `use="onroad"`，同时严格满足 tile/use 一致性；替换插件自带自己的设置磁贴，其 `use` 需包含 offroad），`show="offroad"`。`PAGE` 是 `ui/pages/` 里对应的原生页面（Models 是 `pages/models.py` 的 `ModelsPage`：当前模型和下载状态、小模型/大模型列表子页（默认模型，再按文件夹分组，收藏在前，按钮 CURRENT/QUEUED/SELECT）、取消下载、刷新列表、清除缓存；选择、刷新、清缓存只在停车时可用）。设置磁贴不再打开 mici 页面（`offroad_pages_check.py` O1 不允许 `MICI`）。
+- **设置磁贴（内置）**：Status（原 Home）、Toggles、Models、Plugins、Tesla、Network、Device、Software、Developer，放在 `ui/slots/settings.py`（Models 是宿主设置磁贴 `ui/slots/models.py`，仅当 `sp_models` 生效时显示；它从核心插件移回宿主，使三个核心插件都能声明 `use="onroad"`，同时严格满足 tile/use 一致性；替换插件自带自己的设置磁贴，其 `use` 需包含 offroad），`show="offroad"`。`PAGE` 是 `ui/pages/` 里对应的原生页面（Models 是 `pages/models.py` 的 `ModelsPage`：当前模型和下载状态、小模型/大模型列表子页（默认模型，再按文件夹分组，收藏在前，按钮 CURRENT/QUEUED/SELECT）、取消下载、刷新列表、清除缓存、Blendful (alpha) 开关；选择、刷新、清缓存只在停车时可用，Blendful 只在停车且当前是 tinygrad 运行器时可改）。设置磁贴不再打开 mici 页面（`offroad_pages_check.py` O1 不允许 `MICI`）。
 - **详情页（WP 风格）**：整屏。左上角是返回圆钮（线画的箭头，点击区 `BACK=(0,0,140,230)`），右边小号大写的上级名（`XPILOT` 或父页面名），下面是大号小写标题；内容区 `CONTENT=(140,230,1920,850)`，由宿主按屏幕像素直接画 `ui/pages/` 里的原生列表页（tici 的 `list_view`/`scroller_tici` 控件）。页面打开的子页（如 Plugins 的插件页、Tesla 的 Car model）压栈，返回一层层退回，退到底回到磁贴屏。
   - 每页一个模块：`openpilot/tesla/ui/pages/<页>.py`，带 `show_event` 的 Widget（`show_event` 时从 params 重新读状态）。共用部分在 `pages/base.py`。不画图的逻辑在 `ui/offroad.py`（视口模式、触摸映射、插件行、商店任务 `StoreJobs`、停车提示），`offroad_pages_check.py` 在本机测。
   - 页面内容和 mici 一致（同样的参数、动作和可用条件，行驶中或接合时不能改）。重置校准、重启、关机、卸载用 `ConfirmDialog`；这些 tici 弹窗压在导航栈上，在 mici 那一遍里隐藏；宿主 modal 模式只全屏画栈顶弹窗，不渲染背景详情页或磁贴屏，避免 NetworkUI 的 NEEDS_AUTH 每帧重置键盘。
   - Device 的子页都是原生页面（`pages/training.py`、`terms.py`、`regulatory.py`、`driver_camera.py`），用 `ListPage.open()` 打开；法规信息（`mici_fcc.html` 是 comma four 的标签）只在 mici 硬件上显示；训练指南和车内摄像头只在停车时可用，在 `hide_event` 和息屏超时时清掉 `IsDriverViewEnabled`（息屏后不再渲染；这个参数开着时 hardwared 不会进入 onroad）。`pages.base.back()` 调宿主的 `back()` 关闭当前页。
   - 宿主里已经没有 3 倍的 mici 页面；`FALLBACK_VIEW=(296,295,1608,720)` 只留给意外压到 main 之上的 mici 控件。
   - 页面调用 `self.open(None, None)` 表示返回上一层。
-  - 开机引导：mici 的 `OnboardingWindow` 在栈里时，宿主不画 mici 纹理，改为全屏画原生 `pages/onboarding.py` 的 `OnboardingPage`（同样的参数：`HasAcceptedTerms`、`HasAcceptedTermsSP`、`CompletedTrainingVersion`、`DoUninstall`；拒绝前在页内再确认一次），完成后宿主 `pop_widgets_to(main)`，和 mici 的回调一样。
+  - 首次启动直接进入首页。ADB 和 SSH 在没有已保存设置时默认开启，SSH 通过用户配置的公钥授权。条款和训练指南可在 Device 中手动打开。
+- **帧率**（车主 2026-11-04）：大屏整个 UI 进程按 `BigScreenHost.fps = 20` 渲染（`init_window` 里宿主分支的一行；环境变量 `FPS` 仍可覆盖）。摄像头和模型都是 20 Hz，SP 在 tici 上默认 60 FPS，同一帧要画 3 遍；本机实测 onroad 主线程 CPU 从 20% 降到 10%。帧率在启动时固定、不在行驶/停车切换时改：mici 的动画滤波器在构造时按 `1/gui_app.target_fps` 取步长，运行中改帧率会让动画变慢。已知：`UnifiedLabel` 的跑马灯按帧移动，20 FPS 下更慢（tizi 上游相同）。
+- **绘制开销**（T-20261109-01，本机 `uiperf` 探针，onroad，20 Hz 假消息；帧率不变）：`shader_polygon.triangulate()` 由 Python 循环改成 numpy 交错，`draw_triangle_strip` 直接收 numpy 缓冲区（不再 `tolist()` 转 cffi）；`model_renderer._get_ll_color` 用 `min/max` 代替标量 `np.clip`。输出像素与改前逐像素相同。FPS=20：主线程 CPU 10.05% -> 9.75%，每帧 Python 耗时 p50 2.02 -> 1.81 ms、p95 3.58 -> 3.26 ms；FPS=60：19.3% -> 17.7%，p50 1.64 -> 1.40 ms、p95 3.14 -> 2.53 ms（每项 2 次平均）；磁贴宿主 0.26 ms/帧不变（本机软件渲染，GPU 侧未测）。
+- **绘制开销二**（T-20261109-06，C3 栈采样：`begin_shader_mode` 1.6 ms/帧、`_map_line_to_polygon` 1.0 ms/帧；帧率不变）：`shader_polygon.draw_polygon` 纯色多边形（片元着色器 `useGradient==0` 就是 `fillColor`，无抗锯齿/discard）改用默认着色器直接 `draw_triangle_strip`，不再 `begin/end_shader_mode`（每次切换都会冲刷 raylib 批次）和写 uniform，渐变多边形不变；`model_renderer._update_model` 在 `DISENGAGED` 时不算车道线/路沿多边形（只在 `status != DISENGAGED` 时才画；`_lines_stale` 保证切到已接合后第一个绘制帧就用新算的，路径/前车/blendful/插件叠加层仍每帧更新）。本机 `uiperf` 探针（软件渲染，看不到 GPU 刷批次的停顿，所以只反映 Python 侧）：FPS=20 脱离状态主线程 CPU 9.2% -> 8.9%，每帧 p50 1.59 -> 1.39 ms、p95 2.74 -> 2.17 ms；FPS=20 已接合 9.8% -> 9.65%，p50 1.88 -> 1.83 ms；FPS=60 18.2% -> 17.9%，p50 1.46 -> 1.43 ms（每项 2 次平均）。脱离/已接合/脱离切已接合三种截图与改前字节完全相同；C3 上的真实收益要重新采样。
 - **不画 mici 纹理**靠 `system/ui/lib/application.py` 里一行钩子：`host.viewport()` 返回 `None` 时跳过 `draw_texture_pro`。这行放在 `begin_drawing()` 之前，宿主在里面重画变化的磁贴纹理。此时 `to_logical` 把所有触摸映射到 mici 屏幕很远之外，下面继续运行的 mici 控件不会响应。这是纹理合成入口的改动；HUD 平移和报警绘制的最小改动见下条。
 - **HUD 布局**：停车时编辑 Drive，灰色 Driving view 内按实际保存位置和大小绘制已开启插件 `HudOverlay` 与内置 HUD 的真实预览。点框只选中/取消选中，不保存；选中后框外显示 Hide/Show（安全必需项没有）、`-`、`+`，缩放档位为 0.75/1.0/1.25/1.5，拖动框仍移动；隐藏项保留变暗预览。保存格式为 `drive.hud["builtin:<name>"]=[fx,fy,visible,scale]`，插件仍用插件 id；旧 3 值条目继续按 scale 1.0 读取，非法 scale 丢弃但保留位置和可见性。框保持比例且限制在画面内，左上角比例随画面移动保持；关闭插件时保留布局。`tiles.builtin_hud_boxes()` 提供默认占位，`plugin_ui.draw_in()` 对原绘制做统一平移和缩放，scale 1.0 保持原像素输出；`tiles.HUD_HIDDEN_DEFAULT` 中的 `set_speed` 默认隐藏、可在编辑器 Show。G8 owner 仍是画面外的核心 onroad 磁贴 `long_owner`；小屏无宿主时保持原调用。
   - 可隐藏和缩放：`torque_bar`（转向弧线）、`set_speed`（设定速度）。安全必需项 `steering_wheel`（接管状态、critical 图标及叹号、turn intent 一起移动）、`model_source`（加载/失败状态）、`blind_spot_indicators`（两侧一组）可移动、可放大但不能隐藏或缩到 1.0 以下；手写 `visible=false` 或 scale 0.75 也会被纠正。
@@ -606,7 +612,7 @@ X-50 自动速度策略和 G3 横向均未实现；刷写和实车接合测试�
 | 插件 | 功能 | 参数 | panda |
 |---|---|---|---|
 | `sp_engagement` / `sp_safety_fallback` | 默认接管和兜底：返回 SP 已建好的状态机/MADS 和事件列表，与其他实现走相同宿主底线；装一个持有 `role:engagement.state` / `role:safety.fallback` 的插件并打开即替换，宿主底线见第 4.4 节 | 无（一直开启） | 无发送 |
-| `sp_models` | 默认模型：SP 的模型管理器和 modeld 原样运行，只是归到插件下；装一个持有 `role:perception.model` 的插件（如 OP、Jetlink、Chipmunk 模型）并打开即替换 | 无（一直开启） | 无发送 |
+| `sp_models` | 默认模型：SP 的模型管理器和 modeld 原样运行，只是归到插件下（含 Blendful，参数 `Blendful` 默认关，Models 页开关；原商店 `blendful` 插件已删除）；装一个持有 `role:perception.model` 的插件（如 OP、Jetlink、Chipmunk 模型）并打开即替换 | 无（一直开启） | 无发送 |
 
 商店插件的列表和说明只在插件仓库的 `README.md`。它们保留原来的参数名，从旧版本升级的设备要把旧参数值复制到 `/data/xpilot_plugins/.params/`。panda 生产权限由第 6 节运行时规则提供。
 
